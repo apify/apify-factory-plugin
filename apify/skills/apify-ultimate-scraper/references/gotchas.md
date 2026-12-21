@@ -5,27 +5,26 @@
 | Model | How it works | Action before running |
 |-------|-------------|----------------------|
 | FREE | No per-result cost, only platform compute | None needed |
-| PAY_PER_EVENT (PPE) | Charged per result item | MUST estimate cost first |
+| PAY_PER_EVENT (PPE) | Charged per result item | MUST estimate cost and get explicit user confirmation |
 | FLAT_PRICE_PER_MONTH | Monthly subscription | Verify user has active subscription |
 
 To check an Actor's pricing:
 
     apify actors info "ACTOR_ID" --json
 
-Read `.currentPricingInfo.pricingModel` and `.currentPricingInfo.pricePerEvent`.
+Pricing is in `.pricingInfos`, a price history: the last entry is the current price. Read its `.pricingModel`, and for PPE its `.pricingPerEvent.actorChargeEvents`. `apify actors search --json` returns the current price directly as `items[].currentPricingInfo`, and the MCP `fetch-actor-details` tool shows it too.
 
 ## Cost estimation protocol
 
 Before running any PPE Actor:
 
-1. Get the per-event price from Actor info (`.currentPricingInfo.pricePerEvent`)
-2. Multiply by the requested result count
-3. Present the estimate to the user with this disclaimer:
+1. List the charge events in `.pricingPerEvent.actorChargeEvents`. Each event's price is `eventPriceUsd`, or for tiered pricing `eventTieredPricingUsd.<TIER>.tieredEventPriceUsd`. The tiers follow the user's Apify subscription plan, and `FREE` (the Free plan) has the highest price, so use it as a safe upper bound unless you know the user's plan. The event with `isPrimaryEvent: true` is usually charged per result.
+2. Count only the events this run will trigger: the primary event times the requested result count, add-on events only when the input turns them on, and `apify-actor-start` once per GB of run memory (minimum one). Multiply each by its price and add them up
+3. Show the user the target Actor, the input limits (for example the result count or the number of URLs), and the estimate with this disclaimer:
 
 > **Estimated cost: ~$X for Y results.** This is a rough estimate only - actual costs can vary significantly depending on the Actor, data complexity, retries, and platform changes. Always check your Apify billing dashboard for actual charges.
 
-4. If estimate > $5: warn explicitly
-5. If estimate > $20: require explicit user confirmation before proceeding
+4. Wait for the user's explicit confirmation before running, however small the estimate
 
 **Important:** Cost estimates in the workflow guides are approximate and may be inaccurate. Always present them as rough guidance with the disclaimer above, never as exact amounts.
 
@@ -46,14 +45,12 @@ Look for mentions of "cookies", "login", "session", or "proxy".
 
 **Rate limiting on large scrapes**
 Platforms throttle or block large-volume scraping. Mitigations:
-- Use proxy configuration when available: `"proxyConfiguration": {"useApifyProxy": true}`
 - Set reasonable concurrency limits (check the Actor's `maxConcurrency` input)
 - For 1,000+ results, suggest splitting into smaller batches
 
 **Empty results**
 Common causes:
 - Too-narrow search query or geo-restriction (try broader terms)
-- Platform blocking without proxy (enable Apify Proxy)
 - Actor requires cookies/login but none provided
 - Wrong input field name (always verify with `--input --json`)
 
@@ -72,7 +69,7 @@ Check `.isDeprecated` in `apify actors info --json`. If `true`:
 LinkedIn Actors are all PPE and vary significantly:
 - `harvestapi/` Actors: generally cheaper ($0.001-0.01/result)
 - `apimaestro/` Actors: generally more expensive ($0.005-0.02/result)
-- `dev_fusion/` Actors: mid-range, useful for mass scraping with email enrichment
+- `dev_fusion/` Actors: mid-range
 Always compare pricing before selecting a LinkedIn Actor.
 
 **SEO tool pricing**
@@ -84,24 +81,15 @@ Always compare pricing before selecting a LinkedIn Actor.
 |---------|-------------|-----|
 | `status: FAILED` in run output | Actor crashed or input invalid | Read `.statusMessage` in JSON; check run log at `https://console.apify.com/actors/runs/RUN_ID/log` |
 | `isDeprecated: true` in Actor info | Actor is end-of-life | Search for replacement: `apify actors search "KEYWORDS" --json` |
-| Empty dataset (0 items) | Query too narrow, geo-restriction, or anti-bot block | Broaden search terms; enable Apify Proxy; check Actor README with `apify actors info ACTOR_ID --readme` |
+| Empty dataset (0 items) | Query too narrow, geo-restriction, or the site returned no data | Broaden search terms; check Actor README with `apify actors info ACTOR_ID --readme` |
 | Run takes >10 minutes | Large scrape or slow target site | Switch to fire-and-forget: `apify actors start --json`, poll with `apify runs info RUN_ID --json` |
 
 ## Why Apify Actors vs raw HTTP scraping
 
 Many n8n and automation workflows use raw HTTP Request nodes or self-hosted Puppeteer for web scraping. These hit common walls that Apify Actors handle transparently:
 
-**Cloudflare and WAF bypass**
-Raw HTTP requests fail on sites with Cloudflare Turnstile, DataDome, or other WAFs. Apify Actors use residential proxies and browser fingerprint rotation automatically. For the toughest sites, use `apify/camoufox-scraper`.
-
 **JavaScript-rendered pages (SPAs)**
-React, Vue, and Angular sites return empty HTML to plain HTTP requests. Apify's `apify/playwright-scraper` and `apify/camoufox-scraper` fully render JavaScript before extracting data.
-
-**Anti-bot fingerprinting**
-Even headless browsers get detected via TLS fingerprints (JA3 hashes). Apify's browser pool rotates fingerprints across requests automatically.
-
-**Session and cookie management**
-Social media platforms (LinkedIn, Instagram) require persistent sessions. Social media Actors handle cookie management and session rotation internally.
+React, Vue, and Angular sites return empty HTML to plain HTTP requests. Apify's `apify/playwright-scraper` fully renders JavaScript before extracting data.
 
 **Scaling without infrastructure**
 Self-hosted Puppeteer at scale requires 4-8 GB RAM per browser instance. Apify Actors run on serverless infrastructure - no browser pool management, no RAM provisioning, no Docker orchestration.
@@ -112,8 +100,8 @@ Self-hosted Puppeteer at scale requires 4-8 GB RAM per browser instance. Apify A
 
 **LinkedIn:** All LinkedIn Actors are community-maintained and PPE. LinkedIn actively blocks scraping at scale. Keep batch sizes under 100 profiles. Space runs at least 5 minutes apart. Expect occasional empty results.
 
-**TikTok:** Anti-bot measures increasing. `clockworks/tiktok-scraper` handles most cases. For blocked regions, enable Apify Proxy with residential IPs.
+**TikTok:** `clockworks/tiktok-scraper` handles most cases. If results are empty, check the Actor's README or try another Actor from the Store.
 
 **Google Maps:** Generally stable. Set `language: "en"` explicitly for consistent results. Large-area searches may return different results depending on zoom level - use specific location queries over broad city names.
 
-**Amazon/E-commerce:** Heavy anti-bot. The `apify/e-commerce-scraping-tool` handles this via built-in proxy rotation. Raw HTTP requests will fail.
+**Amazon/E-commerce:** Use `apify/e-commerce-scraping-tool` rather than raw HTTP requests. If results are empty, check the Actor's README or try another Actor from the Store.
